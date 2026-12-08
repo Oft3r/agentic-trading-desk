@@ -1,8 +1,8 @@
 # Agentic Trading Desk
 
-Personal trading desk for technical analysis and short-term portfolio management on stocks and ETFs. The system combines the automation and query capabilities of an Artificial Intelligence agent (via Robinhood MCP protocol) with local deterministic mathematical calculation engines in Python.
+Personal trading desk for technical analysis and short-term portfolio management on Indian stocks and ETFs (NSE). The system combines the data and query capabilities of an Artificial Intelligence agent (via the **Groww MCP**) with local deterministic mathematical calculation engines in Python.
 
-The ruling principle is: **the AI fetches data and interacts with the user; the scripts perform the deterministic calculations; the user decides and approves execution.**
+The ruling principle is: **the AI fetches data and interacts with the user; the scripts perform the deterministic calculations; the agent recommends an order ticket; the user places it in the Groww app.** The desk is recommend-only: the Groww MCP has no order-placement tool, and the guard hook denies any Groww tool that is not read-only.
 
 ---
 
@@ -12,27 +12,30 @@ The project is designed to operate locally and modularly. All technical indicato
 
 ```mermaid
 graph TD
-    A[Robinhood MCP / API] -- Price Historicals / Quotes --> B[Agent / Agentic Core]
-    C[Investing.com / Web] -- 10Y-2Y Spread / News --> B
-    B -- JSON of Daily Closes --> D[scripts/macro_pillar.py]
-    B -- JSON of Closes + Holding status --> E[scripts/score.py]
+    A[Groww MCP] -- Daily candles / LTP / calendar --> B[Agent / Agentic Core]
+    C[Investing.com / Web] -- India 10Y-2Y Spread / News --> B
+    B -- Saved MCP responses --> P[scripts/prepare_inputs.py]
+    P -- Verified closes --> D[scripts/macro_pillar.py]
+    P -- Verified closes --> E[scripts/score.py]
     D -- Injected Macro Score --> E
     E -- Raw Indicators --> F[scripts/indicators.py]
     E -- Three-Pillar Scorecard + Decision --> B
-    B -- Order within Mandate limits --> A
-    B -- Push Notification per fill + run summary --> G[User]
-    G -- Sets the Mandate limits, reviews results --> B
+    B -- Holdings / cash / circuit band --> T[scripts/order_ticket.py]
+    T -- TICKET or NO TICKET --> B
+    B -- Order ticket + reasoning --> G[User]
+    G -- Places the order in the Groww app --> A
 ```
 
 ### File Structure
 *   **[SKILL.md](SKILL.md)**: Operations manual and specific guardrails guiding the AI agent's actions.
 *   **[scripts/indicators.py](scripts/indicators.py)**: Mathematical engine to calculate technical indicators without visual estimations.
-*   **[scripts/macro_pillar.py](scripts/macro_pillar.py)**: Macro regime detector and cross-asset sentiment scorer.
+*   **[scripts/macro_pillar.py](scripts/macro_pillar.py)**: Macro regime detector and cross-asset sentiment scorer (IN basket for Groww; the original US basket is still supported).
 *   **[scripts/score.py](scripts/score.py)**: Evaluator of the three-pillar framework and exit/entry decision engine.
-*   **[scripts/prepare_inputs.py](scripts/prepare_inputs.py)**: Turns raw Robinhood MCP output into script inputs — drops interpolated bars and appends today's close (Step 0) from the broker's own dates.
-*   **[scripts/session-setup.sh](scripts/session-setup.sh)**: Installs `jq` and proves the order guard is alive (15 probes per guard copy, plus a sync check of the user-level copy).
-*   **[hooks/mandate-order-guard.sh](hooks/mandate-order-guard.sh)** + **[.claude/settings.json](.claude/settings.json)**: `PreToolUse` guard that enforces the Mandate's order rules outside the model.
-*   **[gemini-spark/](gemini-spark/)**: Sanitized version of the skill and scripts compatible with Gemini Spark security policies. The scripts are identical copies of `scripts/` and the order-type rules match the main skill; the intentional difference is that the Spark version allows **zero discretion** (only `score.py` decisions are executable) and does not ship the order-guard hook.
+*   **[scripts/prepare_inputs.py](scripts/prepare_inputs.py)**: Turns saved Groww MCP responses into script inputs — verifies every candle series is the instrument it claims to be, and appends today's close (Step 0) from Groww's own market calendar.
+*   **[scripts/order_ticket.py](scripts/order_ticket.py)**: Sizes an order ticket in whole shares (₹ cap, cash reserve, circuit band, price drift) or returns NO TICKET with reasons.
+*   **[scripts/session-setup.sh](scripts/session-setup.sh)**: Proves the Groww guard is alive (13 probes per guard copy, plus a sync check of the user-level copy).
+*   **[hooks/mandate-order-guard.sh](hooks/mandate-order-guard.sh)** + **[.claude/settings.json](.claude/settings.json)**: `PreToolUse` guard on every Groww MCP call: read-only tools pass, anything else is denied.
+*   **[gemini-spark/](gemini-spark/)**: The earlier Robinhood (US market) version of the skill, sanitized for Gemini Spark. It is **not** converted to Groww and its scripts are no longer identical to `scripts/` (it keeps the Robinhood `prepare_inputs.py` and the US-only `macro_pillar.py`).
 
 ---
 
@@ -55,14 +58,14 @@ Determined in [scripts/score.py](scripts/score.py#L58) combining:
 **Bollinger Bands** (20/2, population σ) are also computed and used as a supporting exhaustion signal (`%B ≥ 1` flags price at/above the upper band) but do not feed into the numeric momentum score.
 
 ### 3. Macro-Sentiment (Macro Environment)
-Calculated by the [scripts/macro_pillar.py](scripts/macro_pillar.py) cross-asset analysis script, which weights the following components:
-*   **Market Concentration**: RSP/SPY (equal-weight vs. cap-weight S&P 500).
-*   **Yield Curve**: 10Y-2Y treasury yield spread (injected from Investing.com).
-*   **Corporate Credit**: HYG/LQD ratio (high-yield vs. investment-grade).
-*   **Size Factor**: IWM/SPY ratio (small caps vs. large caps).
-*   **Asset Preference**: SPY/TLT ratio (equities vs. bonds).
-*   **Sector Rotation**: XLY/XLP ratio (cyclical vs. defensive sectors).
-*   **Inflationary Correlation**: Rolling SPY-TLT correlation.
+Calculated by the [scripts/macro_pillar.py](scripts/macro_pillar.py) cross-asset analysis script, which weights the following components (IN basket used with Groww; US equivalents in brackets):
+*   **Market Concentration**: EQUAL50ADD/NIFTY — Nifty 50 equal-weight ETF vs. the cap-weighted Nifty 50 [RSP/SPY].
+*   **Yield Curve**: India 10Y-2Y government bond spread (injected from Investing.com, optional) [US 10Y-2Y].
+*   **Corporate Credit**: not available for India — there is no liquid high-yield vs. investment-grade ETF pair, so its weight is redistributed and the equity-vs-bond signal confirms the Contraction regime instead [HYG/LQD].
+*   **Size Factor**: NIFTYSMALL/NIFTY — Nifty Smallcap 100 vs. Nifty 50 [IWM/SPY].
+*   **Asset Preference**: NIFTY/LTGILTBEES — equities vs. long-term gilts [SPY/TLT].
+*   **Sector Rotation**: NIFTYAUTO/NIFTYFMCG — cyclical vs. defensive [XLY/XLP].
+*   **Inflationary Correlation**: Rolling NIFTY-LTGILTBEES correlation [SPY-TLT].
 
 ---
 
@@ -70,12 +73,17 @@ Calculated by the [scripts/macro_pillar.py](scripts/macro_pillar.py) cross-asset
 
 The scripts are run via the command line consuming data in JSON format. Run any of them with no arguments to execute its self-test.
 
-### 0. Preparing Inputs from Robinhood MCP Output
-Save the `get_equity_historicals` and `get_equity_quotes` responses to files, then:
+### 0. Preparing Inputs from Groww MCP Output
+Save the responses of `resolve_market_time_and_calendar` (called with `time_period_unit="day", period_relative_position="previous", number_of_periods=1`), `get_ltp` and each daily `fetch_historical_candle_data`, then:
 ```bash
-python3 scripts/prepare_inputs.py --historicals hist1.json hist2.json --quotes quotes.json --out work/
+python3 scripts/prepare_inputs.py --calendar calendar.json --ltp ltp_index.json ltp_etf.json ltp_stocks.json \
+    --candles NIFTY=nifty.json EQUAL50ADD=eq50.json RELIANCE=reliance.json --out work/
 ```
-It drops bars flagged `interpolated: true` (synthetic fill — e.g. the whole span before a recent IPO), appends today's `last_trade_price` when the session has traded (marked *provisional* during regular hours, *final* after 16:00 ET), excludes stale symbols, and writes `work/ticker_<SYM>.json`, `work/macro_input.json` and a per-symbol report in `work/closes.json`.
+Each `--candles` entry names its symbol because Groww's candle response does not. For every symbol it:
+*   **checks identity**: the candle for the previous session must equal the LTP's `prev_close` (±0.25%), else the series is excluded. Groww's candle tool matches names fuzzily and silently. On 2026-12-08, `"Nifty50 Equal Weight"` returned Nifty Bank, so always fetch by trading symbol.
+*   **makes the last bar today's**: today's candle or the LTP, marked *provisional* during market hours (09:15–15:30 IST) and *final* after. Nothing is appended pre-open or on holidays. Series older than the previous session are excluded as stale.
+
+It writes `work/ticker_<SYM>.json`, `work/macro_input.json` (`"market": "IN"`) and a per-symbol report in `work/closes.json`. It accepts the response files as saved, including the `[{"type":"text","text":…}]` wrapper used for large results.
 
 ### 1. Raw Indicators Computation
 To obtain the detailed breakdown of all calculated indicators for an asset:
@@ -94,23 +102,23 @@ To calculate the regime and macro pillar of the session:
 ```bash
 python3 scripts/macro_pillar.py macro_input.json --json
 ```
-*Expected format for `macro_input.json`:*
+*Expected format for `macro_input.json` (IN basket):*
 ```json
 {
-  "as_of": "2026-07-02",
-  "yield_spread": -0.15,
+  "as_of": "2026-12-08",
+  "market": "IN",
+  "yield_spread": 0.55,
   "series": {
-    "SPY": [450.1, 452.3, ...],
-    "RSP": [152.0, 151.8, ...],
-    "IWM": [198.5, ...],
-    "HYG": [...],
-    "LQD": [...],
-    "TLT": [...],
-    "XLY": [...],
-    "XLP": [...]
+    "NIFTY": [25931.2, ...],
+    "EQUAL50ADD": [357.0, ...],
+    "NIFTYSMALL": [...],
+    "LTGILTBEES": [...],
+    "NIFTYAUTO": [...],
+    "NIFTYFMCG": [...]
   }
 }
 ```
+`"market": "US"` with `SPY, RSP, IWM, HYG, LQD, TLT, XLY, XLP` is still accepted. Without a `market` field, IN is assumed when `NIFTY` is present. `--market IN|US` overrides it.
 
 ### 3. Ticker Scoring and Decision
 To obtain the complete three-pillar scorecard and action suggestion for the Agentic account:
@@ -118,13 +126,13 @@ To obtain the complete three-pillar scorecard and action suggestion for the Agen
 python3 scripts/score.py ticker_input.json        # human-readable table
 python3 scripts/score.py ticker_input.json --json  # machine-readable output
 python3 scripts/score.py                           # self-test with synthetic data
-python3 scripts/score.py work/ticker_AAPL.json --macro-score 1 --holding true  # override input fields
+python3 scripts/score.py work/ticker_RELIANCE.json --macro-score 1 --holding true  # override input fields
 ```
 *Expected format for `ticker_input.json`:*
 ```json
 {
-  "symbol": "AAPL",
-  "close": [220.5, 222.1, 221.8, ...],
+  "symbol": "RELIANCE",
+  "close": [1339.0, 1322.1, ...],
   "macro_score": 1,
   "holding": true
 }
@@ -146,61 +154,71 @@ The output includes the three-pillar scorecard, active flags (exhaustion / beari
 
 Before selecting a decision, the script detects **flags** — specific indicator patterns that signal exhaustion (e.g., RSI turning from overbought, MACD histogram shrinking), bearish persistence, or rebound triggers. The decision cascade prioritizes exit triggers for holders and entry triggers for flat positions. When `macro_score ≤ -1`, the framing is adjusted (tighter targets, reduced size) but the numeric pillar scores remain unchanged.
 
+### 4. Order Ticket
+For an actionable decision, size the ticket deterministically:
+```bash
+python3 scripts/order_ticket.py --side buy --symbol RELIANCE --ltp 1327.1 --analysis-price 1322.1 \
+    --account-value 500000 --cash-available 120000 --circuit-low 1283.3 --circuit-high 1362.5
+# TICKET  BUY 11 × RELIANCE  ·  NSE · CNC · MARKET · DAY  ·  est ₹14,598.10
+```
+Quantity is `floor(min(3% of account value, ₹1,00,000) / LTP)`, halved for TACTICAL REBOUND. NSE has no fractional shares, so a stock priced above the budget gets NO TICKET. It also refuses a buy that would leave less than 15% cash, a 4th new position in one session, an LTP more than 1% from the analysis price, an upper-circuit buy, or an unknown circuit band. Sells default to the whole position.
+
 ---
 
 ## 🤖 Claude Code Integration
 
-To use this project as a **Skill** with Claude Code for automated trading analysis:
+To use this project as a **Skill** with Claude Code for trading analysis on your Groww account:
 
-### 1. Add the Skill
-Place the skill in your Claude Code skills directory (`~/.claude/skills/`), or upload it as a skill on claude.ai:
+### 1. Connect Groww and add the Skill
+1. Connect the **Groww MCP** (as a claude.ai connector, or as an MCP server in Claude Code). The skill uses only its read-only tools: candles, LTP, quotes/depth, calendar, holdings, positions, margin, and the margin calculator.
+2. Place the skill in your Claude Code skills directory (`~/.claude/skills/`), or upload it as a skill on claude.ai:
 ```bash
-# Clone or copy this repository to your skills folder
 cp -r /path/to/agentic-trading-desk ~/.claude/skills/agentic-trading-desk
 ```
-Then register the order guard at user level — see *Enforcing the Mandate* below. A skill directory is not a project directory, so the skill's own `.claude/settings.json` is not read.
+Optionally register the guard at user level — see *Enforcing Recommend-Only* below. A skill directory is not a project directory, so the skill's own `.claude/settings.json` is not read.
 
-Or reference it directly from this repository.
+Or open this repository directly as the project (the hook and `SessionStart` setup are then wired automatically).
 
 ### 2. Agent Operation
 Once loaded, Claude Code will:
-* Automatically use this skill when you ask to analyze tickers, review positions, or make trading decisions
-* Fetch data via Robinhood MCP protocol
-* Call the Python scripts (`scripts/indicators.py`, `scripts/score.py`, `scripts/macro_pillar.py`) for deterministic calculations
+* Automatically use this skill when you ask to analyze NSE tickers, review your Groww holdings, or make trading decisions
+* Fetch data via the Groww MCP, by trading symbol, and verify every series before using it
+* Call the Python scripts for deterministic calculations and order sizing
 * Present the three-pillar scorecard with actionable decisions
-* **Execute autonomously in the Agentic account under the Autonomous Execution Mandate** — market orders during regular hours only, no orders at all outside them, never limit or stop orders, within hard caps on order size, new positions per session, and cash reserve. See the Mandate section in [SKILL.md](SKILL.md) for the exact limits, and set them to your own risk tolerance before enabling.
+* **Recommend, never execute**: an actionable decision becomes an order ticket (NSE · CNC · MARKET · DAY · whole shares) within hard limits on size, new positions per session and cash reserve, which you place in the Groww app. See *Recommendation Limits* in [SKILL.md](SKILL.md) and set them to your own risk tolerance (the same numbers are at the top of `scripts/order_ticket.py`).
 
 ### 3. Example Workflow
 ```
-You: "Analyze AAPL for a potential entry"
+You: "Analyze RELIANCE for a potential entry"
 
-1. Data Fetching (Robinhood MCP)
-   → Fetches AAPL daily historicals (~290 bars for EMA 200)
-   → Fetches live quote (current price / last close)
-   → Checks if there is an open position → sets holding = true/false
+1. Session start (Groww MCP)
+   → resolve_market_time_and_calendar → today (IST), market open/closed, previous session
+   → get_available_margin_details, get_equity_portfolio_holdings, get_my_trading_positions_today
 
-2. Macro Pillar (once per session, shared across all tickers)
-   → Fetches historicals for 8 ETFs: SPY, RSP, IWM, HYG, LQD, TLT, XLY, XLP
-   → Retrieves 10Y-2Y yield spread from Investing.com
-   → Runs: python3 scripts/macro_pillar.py → macro_score (-2 to +2)
+2. Data Fetching (Groww MCP)
+   → curate_symbols("Reliance") → RELIANCE
+   → fetch_historical_candle_data(RELIANCE, CASH, 1440 min, 450 days) → ~300 daily candles
+   → get_ltp(["RELIANCE"]) → LTP + prev_close
+   → holding = true/false from holdings + today's positions
 
-3. Ticker Scoring
-   → Assembles JSON with {symbol, close, macro_score, holding}
-   → Runs: python3 scripts/score.py → three-pillar scorecard + decision
-     (score.py calls indicators.py internally for all calculations)
+3. Macro Pillar (once per session, shared across all tickers)
+   → candles + LTP for NIFTY, EQUAL50ADD, NIFTYSMALL, LTGILTBEES, NIFTYAUTO, NIFTYFMCG
+   → India 10Y-2Y yield spread from Investing.com (optional)
+   → prepare_inputs.py, then macro_pillar.py → macro_score (-2 to +2)
 
-4. Qualitative Context (reinforcement, does not alter scores)
-   → News and macro context from Investing.com
-   → Analyst consensus and price targets from Google Finance
+4. Ticker Scoring
+   → score.py → three-pillar scorecard + decision
 
-5. Execution and Reporting
-   → Returns: Scorecard, flags, and action (RE-ENTRY, HOLD, EXIT, etc.)
-   → If the action is executable and inside the Mandate limits: review_*_order,
-     then place_*_order within the order-type rule, then a push notification
-   → If it falls outside the limits: no trade, and the reason is reported
+5. Qualitative Context (reinforcement, does not alter scores)
+   → News from Investing.com India; analyst consensus from Google Finance (RELIANCE:NSE)
+
+6. Ticket
+   → If the decision is actionable: get_quotes_and_depth (circuit band) → order_ticket.py
+     → calculate_equity_margin → preflight table → order ticket for you to place in Groww
+   → Otherwise, or if any check fails: NO TICKET, and the reason is reported
 ```
 
-The agent operates under the principle: **AI fetches data; scripts perform deterministic calculations; the framework decides and the agent executes within limits you set in advance.** Discretionary trades are allowed in the main skill, but each one must carry its written reasoning in the session report (what was seen, why it justified acting, what would prove it wrong). The Gemini Spark version allows zero discretion.
+The agent operates under the principle: **AI fetches data; scripts perform deterministic calculations; the framework decides; you place the order.** Discretionary tickets are allowed, but each must carry its written reasoning (what was seen, why it justified acting, what would prove it wrong).
 
 ---
 
@@ -208,8 +226,8 @@ The agent operates under the principle: **AI fetches data; scripts perform deter
 
 To complement the purely technical nature of the deterministic scripts, the AI agent integrates a real-time **qualitative reinforcement analysis** before presenting the final recommendation:
 
-1.  **News and Macro**: Dynamically retrieved from **Investing.com** (validated source to avoid prompt injection risks).
-2.  **Analyst Consensus and Reports**: Queries **Google Finance Beta** (`https://www.google.com/finance/beta/quote/<TICKER>:<EXCHANGE>?tab=analysis`) to extract:
+1.  **News and Macro**: Dynamically retrieved from **Investing.com** (India) (validated source to avoid prompt injection risks).
+2.  **Analyst Consensus and Reports**: Queries **Google Finance Beta** (`https://www.google.com/finance/beta/quote/<SYMBOL>:NSE?tab=analysis`) to extract:
     *   Overall consensus (*Buy/Hold/Sell*).
     *   12-month price targets (average, maximum, minimum) contrasted against the current price of the ticker.
     *   Recent earnings results (actual vs. estimated).
@@ -221,54 +239,40 @@ To complement the purely technical nature of the deterministic scripts, the AI a
 
 ## 🛡️ Guardrails and Operation (Non-Negotiable)
 
-1.  **Special Position Protection**: Certain positions can be designated as *protected* (e.g., restricted stock grants). Protected tickers are never evaluated for selling or trimming in exit suggestions.
-2.  **Account Segregation**: The tradable account is identified by the broker's own agent-tradable flag from `get_accounts` — never by nickname, never by a hardcoded account number. Orders against any other account are rejected by the broker.
-    *   **Agentic**: Oriented toward fast returns and capital rotation via tactical trades and defined cycles. The only account the Mandate covers.
-    *   **Individual** (Margin Account): Core passive long-term investing. Analysis only.
-3.  **Buying Power**: Always taken from `get_portfolio.buying_power` rather than derived. Account type matters and can change: a cash account settles T+1, while a limited-margin account can trade unsettled proceeds immediately.
-4.  **Mandatory Simulation**: Every order passes through `review_*_order` with the exact parameters before `place_*_order`. The trade is aborted and reported if the review returns any `order_checks` alert, or if its quote is more than 1% away from the price the analysis used (a dollar-sized market order's review has no fill price or share count to compare). An order that comes back `customer_approval_required` is reported as pending approval, not executed.
-5.  **Mandate Limits Are Hard**: A limit exceeded is not a prompt to ask for permission — it is a stop. The agent does not trade and reports why. Circuit breakers halt new buys if the account is down more than 4% on the day, or if the data does not reconcile.
-6.  **No Backtest**: This framework has not been backtested. A trigger firing does not make it correct. Set the Mandate limits to a size where being wrong is survivable.
+1.  **Recommend-Only**: The agent never places, modifies or cancels orders. The Groww MCP has no order tool, and the guard hook denies any Groww tool that is not read-only, including order tools Groww may add later.
+2.  **Special Position Protection**: Certain positions can be designated as *protected* (e.g., restricted stock grants). Protected tickers, and every non-equity holding (bonds, NCDs, SGBs, REIT/InvIT units), are never evaluated for selling or trimming.
+3.  **One Account**: Groww has one demat account, so trading and long-term holdings sit side by side. The agent asks which a holding is before suggesting an exit, rather than assuming.
+4.  **Funds**: Always taken from `get_available_margin_details` (`cnc_balance_available`) rather than derived. Equity settles T+1.
+5.  **Ticket Preflight**: Every ticket goes through `order_ticket.py` and `calculate_equity_margin` with the exact parameters. No ticket is issued if the LTP is more than 1% from the analysis price, the stock is at upper circuit, the size budget is below one share, the cash reserve would be breached, or the session already has 3 new positions.
+6.  **Limits Are Hard**: A limit exceeded is not a prompt to ask for an exception — it is a stop. Circuit breakers halt new buy tickets if the account is down more than 4% on the day, or if the data does not reconcile (identity mismatch, stale series).
+7.  **No Backtest**: This framework has not been backtested. A trigger firing does not make it correct. Set the limits to a size where being wrong is survivable.
 
 ---
 
-## 🔒 Enforcing the Mandate (`hooks/mandate-order-guard.sh`)
+## 🔒 Enforcing Recommend-Only (`hooks/mandate-order-guard.sh`)
 
-The Mandate's order rules — **`market` orders during regular hours only, no orders outside them, never a limit or stop order, buys sized in dollars and capped** — are prose addressed to the model. Nothing in the prose enforces them, and in practice they have been broken. `hooks/mandate-order-guard.sh` is a `PreToolUse` hook that runs in the Claude Code harness, outside the model, and denies the `place_equity_order` call before it leaves.
+`hooks/mandate-order-guard.sh` is a `PreToolUse` hook on every Groww MCP call (matcher `mcp__.*[Gg]roww.*`). It runs in the Claude Code harness, outside the model.
 
-**Why no orders outside regular hours.** The agentic account holds fractional positions and sizes entries at ~3% of the account, below one share of nearly everything it trades. Robinhood accepts fractional and dollar-based orders **only in `regular_hours`** (verified 2026-10-19 with `review_equity_order`: a fractional limit with `market_hours=extended_hours` is rejected with *"fractional and dollar-based orders are only allowed in regular_hours"*; without `market_hours` the same order is accepted — as a `regular_hours` order that queues for the next open). An earlier verification that "fractional limits work after hours" had tested the second case. So after hours there is nothing the desk can trade that would actually fill after hours.
-
-The guard reads the session clock in America/New_York (RTH = Mon–Fri 09:30–15:58 ET; holidays are not known to it — `gfd` is the backstop).
-
-| Order | Guard |
+| Groww tool | Guard |
 |---|---|
-| RTH: `market` buy + `dollar_amount` ≤ $1,200, `gfd` | ALLOW |
-| RTH: `market` sell, `dollar_amount` or `quantity`, `gfd` | ALLOW |
-| RTH: `market` buy by `quantity` | DENY — no price in the payload, cap uncheckable |
-| `limit`, `stop_market`, `stop_limit` | DENY |
-| any order outside RTH, or on a weekend | DENY |
-| `market_hours` other than `regular_hours` | DENY |
-| `time_in_force` missing or not `gfd` | DENY |
-| `side` not `buy`/`sell`; non-numeric or ≤ 0 size; both or neither of `dollar_amount`/`quantity`; `limit_price` on a market order | DENY |
-| buy with notional > $1,200 | DENY |
-| unparseable payload, unreadable clock, or `jq` not installed | DENY — the guard fails closed |
+| name starts with `get_`, `fetch_`, `calculate_`, `curate_`, `resolve_`; or `calculator`, `fno_mcx_contracts_search_tool` | ALLOW (read-only) |
+| anything else — `place_order`, `modify_order`, `cancel_order`, GTT, alerts, any tool Groww adds later | DENY |
+| unparseable payload, missing `tool_name`, or `python3` not installed | DENY — the guard fails closed |
 | guard script missing or crashing | DENY — the registered command exits 2 (blocking) |
 
-Sells are not notional-capped: Robinhood has no short selling, so a sell is bounded by the shares held, and a cap would block exiting a position that has grown past $1,200.
+It is an allowlist on purpose. A new Groww tool is denied until someone reviews it and adds it here. If you later decide to let the agent place orders, that is a new mandate to design, not a one-line change.
 
-**Fail-closed, end to end.** Every rule is implemented with `jq`; without it the script would exit 0 with no output, which the hook runner reads as ALLOW, so the guard checks for `jq` first and denies without it (verified 2026-08-26: an earlier revision let a `stop_market` through that way). A hook command that fails with a non-zero exit other than 2 is a *non-blocking* error — also an ALLOW — so the registered command is wrapped: `bash guard.sh || { echo '…' >&2; exit 2; }`.
+**Fail-closed, end to end.** Every deny is a JSON decision on exit 0. A hook command that fails with a non-zero exit other than 2 is a *non-blocking* error, which means ALLOW, so the registered command is wrapped: `bash guard.sh || { echo '…' >&2; exit 2; }`.
 
 ### Where the hook runs — and where it does not
 
-Hooks are a Claude Code feature. They run only where a `settings.json` registers them:
-
 | Client | Guard | How |
 |---|---|---|
-| Claude Code on your machine — any project, skill mode included | ✅ | **User level**: `~/.claude/settings.json` + a copy at `~/.claude/hooks/mandate-order-guard.sh` (recommended; below) |
 | Claude Code with this repo as the project directory (local or cloud) | ✅ | **Project level**: [.claude/settings.json](.claude/settings.json), also wires `SessionStart` → `session-setup.sh` |
-| claude.ai app, Cowork, other agent runtimes, a scheduled run that opens another repo | ❌ | No hooks exist there. The `SKILL.md` preflight table is the whole safety margin; the only broker-side control is Robinhood's trade-approval setting (`human_must_approve_trades`), which only you can change in the app |
+| Claude Code on your machine, skill mode | ✅ if installed | **User level**: `~/.claude/settings.json` + a copy at `~/.claude/hooks/mandate-order-guard.sh` (below) |
+| claude.ai app, Cowork, other agent runtimes | ❌ | No hooks there. Recommend-only rests on `SKILL.md` and on the Groww MCP having no order tool |
 
-**User-level install** (keep the copy outside removable media, so the path always resolves):
+**User-level install:**
 ```bash
 install -m 755 hooks/mandate-order-guard.sh ~/.claude/hooks/mandate-order-guard.sh
 ```
@@ -277,19 +281,17 @@ install -m 755 hooks/mandate-order-guard.sh ~/.claude/hooks/mandate-order-guard.
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "mcp__.*Robinhood__place_equity_order",
+        "matcher": "mcp__.*[Gg]roww.*",
         "hooks": [
-          { "type": "command", "command": "bash \"$HOME\"/.claude/hooks/mandate-order-guard.sh || { echo 'MANDATE BLOCK: the order guard failed to run (missing or crashed); failing closed.' >&2; exit 2; }", "timeout": 10 }
+          { "type": "command", "command": "bash \"$HOME\"/.claude/hooks/mandate-order-guard.sh || { echo 'MANDATE BLOCK: the Groww guard failed to run (missing or crashed); failing closed.' >&2; exit 2; }", "timeout": 10 }
         ]
       }
     ]
   }
 }
 ```
-The matcher is a regex on purpose: the MCP server prefix differs between installs (`mcp__Robinhood__…` vs `mcp__claude_ai_Robinhood__…` for the claude.ai connector), and a literal matcher for the wrong prefix never fires. **Verified live 2026-10-19**: a prohibited `place_equity_order` (a `limit`) through the claude.ai connector was denied by the hook before reaching Robinhood.
+The matcher is a regex because the MCP server prefix differs between installs (`mcp__GrowwMCP__…` vs `mcp__claude_ai_Groww__…`). If you previously installed the Robinhood version of this guard at user level, replace both the script and its `matcher`.
 
-**Keep the copies in sync.** A user-level copy is a fork. That is how a guard from 2026-08-26 — which still allowed limit orders, after-hours orders and quantity-sized market buys, and did not fail closed — stayed registered into October. `session-setup.sh` now compares `~/.claude/hooks/mandate-order-guard.sh` byte-for-byte with the skill's copy and refuses to verify when they differ; re-run the `install` line above after every guard change. If you use the skill uploaded to claude.ai, re-upload it after changes too: that synced copy does not update from this repo.
+**Keep the copies in sync.** `session-setup.sh` compares `~/.claude/hooks/mandate-order-guard.sh` byte-for-byte with the skill's copy and refuses to verify when they differ. Re-run the `install` line above after every guard change. If you use the skill uploaded to claude.ai, re-upload it after changes too.
 
-**`session-setup.sh`** installs `jq` (root or passwordless `sudo`; never prompts), checks the user-level copy is in sync, and runs **15 probes against every guard copy** — 12 prohibited orders that must be denied and 3 permitted ones that must pass (a guard that denies everything is as broken as one that allows everything). It prints `order guard verified` and exits 0 only if every probe behaves; otherwise `ORDER GUARD NOT VERIFIED` and exit 1. A `SessionStart` hook cannot block the session — its output lands in the session context, and `SKILL.md` forbids executing orders unless that line says verified. In skill mode `SKILL.md` runs it by hand.
-
-*   **Cloud runs** (claude.ai/code): the environment's **network access must be `Trusted`** or higher, or `apt-get` cannot reach the Ubuntu archives and `session-setup.sh` fails by design. Hooks load only for the repository the session opens — confirm a scheduled run opens this one. See https://code.claude.com/docs/en/claude-code-on-the-web
+**`session-setup.sh`** checks `python3`, checks the user-level copy is in sync, and runs **13 probes against every guard copy**: 7 calls that must be denied and 6 read-only calls the skill relies on that must pass. A guard that denies everything would break the analysis as surely as one that allows everything breaks the mandate. It prints `order guard verified` and exits 0 only if every probe behaves; otherwise it prints `ORDER GUARD NOT VERIFIED` and exits 1.

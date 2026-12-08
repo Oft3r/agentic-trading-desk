@@ -3,15 +3,23 @@
     "SessionStart": [
       {
         "hooks": [
-          { "type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR\"/scripts/session-setup.sh", "timeout": 120 }
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR\"/scripts/session-setup.sh",
+            "timeout": 120
+          }
         ]
       }
     ],
     "PreToolUse": [
       {
-        "matcher": "mcp__.*Robinhood__place_equity_order",
+        "matcher": "mcp__.*[Gg]roww.*",
         "hooks": [
-          { "type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR\"/hooks/mandate-order-guard.sh || { echo 'MANDATE BLOCK: the order guard failed to run (missing or crashed); failing closed.' >&2; exit 2; }", "timeout": 10 }
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR\"/hooks/mandate-order-guard.sh || { echo 'MANDATE BLOCK: the Groww guard failed to run (missing or crashed); failing closed.' >&2; exit 2; }",
+            "timeout": 10
+          }
         ]
       }
     ]
