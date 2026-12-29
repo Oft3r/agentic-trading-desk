@@ -182,6 +182,7 @@ All external context (news, analyst ratings, yield spread) is strictly optional,
    Returns: consensus (Buy/Hold/Sell), 12m price targets (avg/max/min), analyst table with dates, and last earnings vs. estimates.
 3. **Network egress policy & non-blocking execution:** In remote scheduled runs, `WebFetch` to external sites (investing.com, google.com, cnbc.com, fred.stlouisfed.org, home.treasury.gov) is blocked by the network egress policy. **Never let an external fetch error or egress block halt, delay, or fail execution.** If external requests are blocked, time out, or return errors, skip them immediately without retrying and proceed purely with deterministic Robinhood data and local scripts. The macro pillar computes cleanly without the yield spread by redistributing its weight.
 4. If successfully fetched, report this as **qualitative context alongside the three-pillar scorecard** — it never modifies numeric scores or trading decisions. Highlight: consensus, average target vs. current price (upside or price already past target), and recent rating changes (<2 weeks).
+5. **Crowd context (only if `ASSETFEED_API_KEY` is set):** save the `get_chart_data` responses as shown in README, *Crowd Context*, run `python3 scripts/crowd_context.py <mentions file> <index file>`, and put its sentence under the scorecard as printed. The same rules as item 4 apply. If the fetch or the script fails, leave the sentence out; if the script names a key or request limit problem, report that in one line.
 
 ## Indicator Details (What the scripts calculate)
 

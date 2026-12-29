@@ -30,6 +30,7 @@ graph TD
 *   **[scripts/macro_pillar.py](scripts/macro_pillar.py)**: Macro regime detector and cross-asset sentiment scorer.
 *   **[scripts/score.py](scripts/score.py)**: Evaluator of the three-pillar framework and exit/entry decision engine.
 *   **[scripts/prepare_inputs.py](scripts/prepare_inputs.py)**: Turns raw Robinhood MCP output into script inputs — drops interpolated bars and appends today's close (Step 0) from the broker's own dates.
+*   **[scripts/crowd_context.py](scripts/crowd_context.py)**: Optional. Turns saved AssetFeed responses into one sentence on how much a ticker is discussed, shown under the scorecard.
 *   **[scripts/session-setup.sh](scripts/session-setup.sh)**: Installs `jq` and proves the order guard is alive (15 probes per guard copy, plus a sync check of the user-level copy).
 *   **[hooks/mandate-order-guard.sh](hooks/mandate-order-guard.sh)** + **[.claude/settings.json](.claude/settings.json)**: `PreToolUse` guard that enforces the Mandate's order rules outside the model.
 *   **[gemini-spark/](gemini-spark/)**: Sanitized version of the skill and scripts compatible with Gemini Spark security policies. The scripts are identical copies of `scripts/` and the order-type rules match the main skill; the intentional difference is that the Spark version allows **zero discretion** (only `score.py` decisions are executable) and does not ship the order-guard hook.
@@ -145,6 +146,21 @@ The output includes the three-pillar scorecard, active flags (exhaustion / beari
 | `HOLD / OBSERVE` or `OBSERVE` | Mixed signals — no action, watch next close |
 
 Before selecting a decision, the script detects **flags** — specific indicator patterns that signal exhaustion (e.g., RSI turning from overbought, MACD histogram shrinking), bearish persistence, or rebound triggers. The decision cascade prioritizes exit triggers for holders and entry triggers for flat positions. When `macro_score ≤ -1`, the framing is adjusted (tighter targets, reduced size) but the numeric pillar scores remain unchanged.
+
+### 4. Crowd Context (optional)
+One sentence for under the scorecard: how many mentions the ticker had on the latest day available and, if you pass the second file, its sentiment index. It needs an [AssetFeed API](https://assetfeed.com/market-data/api?utm_source=github&utm_medium=pr&utm_campaign=integrations&utm_content=agentic-trading-desk) key in `ASSETFEED_API_KEY`. The script itself makes no network calls; save the responses first (`class=etf` for ETFs):
+```bash
+mkdir -p work
+for kind in mentions index; do
+  curl -sG https://api.assetfeed.com/api/v2/get_chart_data \
+    -d class=stock -d identifier=AAPL -d kind=$kind -d days=7 \
+    -H "Authorization: Bearer $ASSETFEED_API_KEY" -o work/AAPL_$kind.json
+done
+python3 scripts/crowd_context.py work/AAPL_mentions.json work/AAPL_index.json
+```
+The commands ask for 7 days; change `days` if your key allows more. If the key is rejected or its request limit is reached, the script says so instead of printing a sentence.
+
+A weekday is compared with the other weekdays and a weekend day only with other weekend days. A `null` value means too few posts to tell and is never counted as zero. The latest day can be a couple of days old, so the sentence always states its date. It is context only: it is not a price or a signal, and it never changes a score or a decision. It is not part of the Gemini Spark package. Tests: `python3 -m unittest discover -s tests`.
 
 ---
 
